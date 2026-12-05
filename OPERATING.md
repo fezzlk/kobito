@@ -11,7 +11,8 @@ kobitoが1回の実行（定期トリガーによる起動）で行う運用手�
 
 - kobitoの起動指示を受けたClaude Codeセッションは、以下の手順を上から順に実行する。
 - 判断に迷う場合、または実行環境の安全運用ルール（force-push・マージ・デプロイ・削除・一定額以上の費用が発生しうる操作など）に抵触する操作が必要になった場合は、必ず該当ステップで作業を止め、「エスカレーション」に従う。
-- 本ドキュメントは汎用設計を前提とする。連携先のissueトラッカーやワークスペース固有の名称はここには書かない。
+- Planeのworkspace・Project・Module・旧IDの対応は[TRACKER.md](TRACKER.md)と私有設定を参照する。担当IDをPlane Project UUIDとして使わない。
+- 担当付き実行はmodule list_workitemsで対象Moduleを全ページ取得する。未分類や他Moduleへ探索を広げない。起票はModule付与まで確認して完了する。
 - kobito自身のリポジトリ（`~/repos/kobito`）や作業対象リポジトリでスクリプト・テストを実行した場合、生成された一時ファイル・キャッシュ（`__pycache__`等、コミット対象でないもの）は、その実行を終える前に削除する。無人実行のため、誰も気づかずに残り続けることを防ぐ。
 
 ## 作業状況の公開
@@ -50,7 +51,7 @@ Boardの`--body`と`--summary`は、そのままSlackでユーザーが読む。
 - 計画と判断の依頼には「やること」「費用」「決めてほしいこと」を書く。
 - 復旧の依頼には「やってほしい操作」を番号付きで書き、確認の内訳は書かない。
 - 内部用語（preflight、claim、ツール名、HTTPステータスなど）は、ユーザーの操作に必要なときだけ使う。
-- 詳細はLinearのコメントに置き、リンクで示す。
+- 詳細はPlaneのコメントに置き、リンクで示す。
 - 秘密値は書かない。
 
 ## 手順
@@ -65,21 +66,23 @@ python ~/repos/human-agent-board/board.py list --direction user-to-agent
 
 保留中の依頼があれば内容に従う（例: 特定issueの優先、一時停止の指示など）。ただし、特定issueの優先・再開指示も「3. 着手可否の判断」を省略または上書きしない。拾った依頼は着手時に`complete`で取り除く。
 
-### 1-1. GitHub・Linear接続preflight
+### 1-1. GitHub・Plane接続preflight
+
+先に指定されたAgent経由のGitHub MCPでリポジトリを確認する。次のフラグは実際のMCP確認と検証済みPlane書き込みを宣言するもので、読み取り成功から書き込み可能と推測するためには使わない。
 
 候補issueを探索する前に、agent-kitの共通preflightを対象リポジトリ候補ごとに実行する。対象がまだ決まっていない最初の検査ではkobito自身を使う。
 
 ```bash
 python3 ~/repos/agent-kit/scripts/connectivity-preflight.py \
-  --json --repo ~/repos/kobito --linear-write-allowed
+  --json --repo ~/repos/kobito --plane-only --github-mcp-verified --plane-write-verified
 ```
 
-`checks`の各能力は独立して扱う。特に`git_fetch`・`git_push`と`github_api`、`linear_read`・`linear_write`を同一視しない。
+`checks`の各能力は独立して扱う。特に`git_fetch`・`git_push`と`github_api`、`plane_read`・`plane_write`を同一視しない。
 
-PRのCI状態は、workflowの実行一覧（`gh run list --commit <head SHA>`、またはREST `GET /repos/{owner}/{repo}/actions/runs?head_sha=<head SHA>`）とcommit status（`GET /repos/{owner}/{repo}/commits/<head SHA>/status`）で確認する。注入されるfine-grainedトークンにはChecks権限を付与できないため、check-runs APIの403は接続障害として扱わず、停止・エスカレーションの理由にしない。実行一覧も取得できない場合だけ`github_api`の障害として扱う。
+PRのCI状態は指定されたAgent経由のGitHub MCPでworkflow実行一覧とcommit statusを確認する。注入されるfine-grainedトークンにはChecks権限を付与できないため、check-runs APIの403は接続障害として扱わず、停止・エスカレーションの理由にしない。実行一覧も取得できない場合だけ`github_api`の障害として扱う。
 
 - `overall: OK`: 通常どおり「2. 候補issueの探索」へ進む。
-- `overall: DEGRADED`: `recovery`と利用不能な能力を確認する。Linear writeを確認できない場合はissueのclaim・ラベル・status・コメントを更新できないため、**新規issueへは着手しない**。安全な読み取りと復旧調査だけを行える。
+- `overall: DEGRADED`: `recovery`と利用不能な能力を確認する。Plane writeを確認できない場合はissueのclaim・ラベル・status・コメントを更新できないため、**新規issueへは着手しない**。安全な読み取りと復旧調査だけを行える。
 - `overall: BLOCKED`: 候補issueを探索・claimせず、その回の実行を停止する。
 
 DEGRADEDまたはBLOCKEDで通常作業を開始できない場合、可能ならhuman-agent-boardへ以下のstatusを残す。加えて、ユーザー操作なしに復旧できない能力（認証設定、権限付与、接続設定等）が1つでもあれば、`agent-to-user`へ具体的な設定依頼を残す。`--dedupe-key connectivity-preflight`により同じ障害は新規通知を増やさず既存項目を更新する。通知自体が失敗しても再試行ループには入らず終了する。
@@ -87,7 +90,7 @@ DEGRADEDまたはBLOCKEDで通常作業を開始できない場合、可能な�
 ```bash
 python ~/repos/human-agent-board/board.py status set \
   --source kobito --work-id connectivity-preflight --state failed \
-  --title "GitHub・Linear接続preflight" \
+  --title "GitHub・Plane接続preflight" \
   --summary "<OK/DEGRADED/BLOCKEDと失敗した能力。秘密値は含めない>" \
   --next-action "<preflightが返した復旧手順>" --notify
 
@@ -111,9 +114,9 @@ python ~/repos/human-agent-board/board.py resolve \
 
 ### 1-2. 関与中issueのコメント確認
 
-`kobito:in-progress`・`kobito:plan-pending`・`kobito:pr-open`のいずれかのラベルが付いている（＝human-agent-boardの`status/current`に対応するスナップショットがある）issueについて、Linearのコメントを取得する。
+`kobito:in-progress`・`kobito:plan-pending`・`kobito:pr-open`のいずれかのラベルが付いている（＝human-agent-boardの`status/current`に対応するスナップショットがある）issueについて、Planeのコメントを取得する。
 
-各issueについて、そのissueに対するkobitoの直近のstatusスナップショットの`updated_at`より新しいコメントがあれば、ユーザーからの新規の意思表示とみなして内容を読む。kobito自身が投稿したLinearコメントは、直後に必ず`status set`を呼んで`updated_at`を更新する運用のため、通常はここで「新規」として誤検知しない。
+各issueについて、そのissueに対するkobitoの直近のstatusスナップショットの`updated_at`より新しいコメントがあれば、ユーザーからの新規の意思表示とみなして内容を読む。kobito自身が投稿したPlaneコメントは、直後に必ず`status set`を呼んで`updated_at`を更新する運用のため、通常はここで「新規」として誤検知しない。
 
 - `kobito:plan-pending`のissue: 承認・却下・修正指示の意図がないか確認する（具体的な扱いは「3-1」）。
 - `kobito:in-progress`のissue: 停止・方針変更の指示でないか確認する。停止指示なら作業を中断し、「6. エスカレーション」の要領でhuman-agent-boardへ状況を書き戻す（理由は「ユーザーからの新規コメントによる中断」とする）。方針変更の指示なら以降の作業に反映する。単なる補足情報であれば、そのまま作業を継続してよい。
@@ -129,18 +132,18 @@ python ~/repos/human-agent-board/board.py resolve \
 
 ### 2. 候補issueの探索
 
-連携しているissueトラッカー（現状はLinear）の全プロジェクトから、未着手の候補issueを探す。
+設定された共通Plane Project内のModuleから、未着手の候補issueを探す。担当付き実行では対象Moduleだけを取得する。
 
-探索前に、既存のstatusスナップショットとissueトラッカーを突き合わせる。issueが既にDone/Canceledならstatusを`completed`に移し、残存する`kobito:in-progress`・`kobito:plan-pending`・`kobito:pr-open`ラベルを外す。これにより、古いラベルや状態を進行中として表示し続けない。
+探索前に、[TRACKER.md](TRACKER.md)で旧FEZ番号と新番号を一対一照合し、既存のstatusスナップショットとissueトラッカーを突き合わせる。issueが既にcompleted/cancelledならstatusを`completed`に移し、残存する`kobito:in-progress`・`kobito:plan-pending`・`kobito:pr-open`ラベルを外す。これにより、古いラベルや状態を進行中として表示し続けない。
 
 - 既に`kobito:in-progress`ラベルが付いているissueは、他の実行が着手中とみなしスキップする。
 - `kobito:ng`ラベルが付いているissueは自律着手を禁止されているとみなし、候補から除外する（要件が広範・曖昧、方針レベルでユーザーとの対話が必要、または人間が対話的に進めるべき理由がある場合にユーザーが付与するラベル）。plan_request・decision_requestは書かず、静かにスキップする（催促や状況報告も行わない）。
 - `kobito:plan-pending`ラベルが付いているissueも無条件スキップにはせず、他の候補と同列に扱う（「3-1. 計画レビュー待ちの確認」の対象、詳細は後述）。
-- `kobito:ng`を除き、プロジェクト・ラベルによる事前絞り込みはしない。着手可否の判断は次のステップで行う。
+- 設定された担当Moduleの絞り込みを必ず適用する。その範囲内では`kobito:ng`を除き、ラベルによる事前絞り込みはしない。着手可否の判断は次のステップで行う。
 
-集めた候補は、**全プロジェクト横断で優先度順（Urgent → High → Medium → Low → None）にソート**する。同一優先度内は作成日時が古い順（先に待っているものを優先）。プロジェクトごとの優先度づけはしない。`kobito:plan-pending`の候補も、承認済みだからといって優先度を無視して先頭に割り込ませたりはせず、同じ優先度順リストの中で扱う。
+集めた候補は、**実行に許可されたModuleの範囲で優先度順（Urgent → High → Medium → Low → None）にソート**する。同一優先度内は作成日時が古い順（先に待っているものを優先）。担当を指定しない横断実行ではModuleごとの優先度づけはしない。`kobito:plan-pending`の候補も、承認済みだからといって優先度を無視して先頭に割り込ませたりはせず、同じ優先度順リストの中で扱う。
 
-この優先度順に候補を1件ずつ見ていく。各候補について、まず**ブロック関係を確認する**（Linear issue取得時にブロック関係を含める）。自分をブロックしているissueが未完了（Done/Canceled以外）の場合、優先度に関わらずこの候補はスキップし、次の候補に進む。ブロックされていない候補が見つかったら、そこで初めて「3. 着手可否の判断」に進む。3-2で着手不可と判断された場合も、優先度順で次の候補に進む。
+この優先度順に候補を1件ずつ見ていく。各候補について、まず**ブロック関係を確認する**（Plane workitem_relation listでblocked_byを取得する）。自分をブロックしているissueが未完了（completed/cancelled以外）の場合、優先度に関わらずこの候補はスキップし、次の候補に進む。ブロックされていない候補が見つかったら、そこで初めて「3. 着手可否の判断」に進む。3-2で着手不可と判断された場合も、優先度順で次の候補に進む。
 
 優先度順を最後まで見てもブロックされていない・着手可能な候補が無ければ、その回の実行はここで終了する。
 
@@ -148,9 +151,9 @@ python ~/repos/human-agent-board/board.py resolve \
 
 #### 3-1. 着手承認待ちの確認（`kobito:plan-pending`ラベルが付いている場合）
 
-human-agent-boardの`user-to-agent`キューに、このissueに対する承認（`related-link`がこのissueのURLと一致するもの）があるか確認する。加えて、「1-2. 関与中issueのコメント確認」で見つけた、このissueへの新規Linearコメント（直近statusの`updated_at`より新しいもの）があれば内容を読み、承認・却下・修正指示のいずれかとして扱えないか判断する。
+human-agent-boardの`user-to-agent`キューに、このissueに対する承認（`related-link`がこのissueのURL、または移行対応表で同じ担当範囲と同一UUID対応が確認できる旧URLに一致するもの）があるか確認する。加えて、「1-2. 関与中issueのコメント確認」で見つけた、このissueへの新規Planeコメント（直近statusの`updated_at`より新しいもの）があれば内容を読み、承認・却下・修正指示のいずれかとして扱えないか判断する。
 
-- 承認あり（Slackの承認ボタン、または明確な承認の意思を示すコメント）: 先に「3-2. 通常の着手可否判断」を現在のissue内容で再実施する。対象外条件に該当しなければ、ラベルを`kobito:in-progress`に戻し、statusを`researching`へ更新し、対応する`user-to-agent`エントリがあれば`complete`した上で「5. 作業」に進む（計画は既に`agent-to-user`とLinearコメントへ書いた内容のまま進めてよく、あらためて4を経由する必要はない）。実機・現物確認を含む対象外条件に該当する場合は、承認済みでも再開せず、人間が扱うissueとして残す。
+- 承認あり（Slackの承認ボタン、または明確な承認の意思を示すコメント）: 先に「3-2. 通常の着手可否判断」を現在のissue内容で再実施する。対象外条件に該当しなければ、ラベルを`kobito:in-progress`に戻し、statusを`researching`へ更新し、対応する`user-to-agent`エントリがあれば`complete`した上で「5. 作業」に進む（計画は既に`agent-to-user`とPlaneコメントへ書いた内容のまま進めてよく、あらためて4を経由する必要はない）。実機・現物確認を含む対象外条件に該当する場合は、承認済みでも再開せず、人間が扱うissueとして残す。
 - 却下あり（Slackの却下ボタン、または明確な却下の意思を示すコメント）: `kobito:plan-pending`ラベルを外し、このissueへの着手を取りやめる。再度plan_requestは書かない。
 - コメントはあるが意図が不明瞭: 憶測で進めず、このissueには今回は着手しない（追加の質問や催促はしない）。
 - 承認・却下・新規コメントのいずれも無し: このissueには今回は着手せず、次の候補に進む（再度plan_requestは書かない。催促は行わない）。
@@ -183,7 +186,7 @@ human-agent-boardの`user-to-agent`キューに、このissueに対する承認�
 kobitoは実装を始める前に、必ずユーザーの着手承認を得る。この段階では実装せず、以下を行う。
 
 1. issueに`kobito:plan-pending`ラベルを付与する（`kobito:in-progress`は付与しない）。これにより、同時に複数の実行が同じissueに重複着手することも防ぐ。
-2. 何を・なぜ着手したいか（規模に応じて、どのファイルをどう変更する予定か）をまとめ、**human-agent-boardの`agent-to-user`とLinear issueのコメントの両方**に書き込む。Linearコメントに書くのは、ユーザーがLinear上で返信できるようにするため（「1-2」「3-1」で読み取る）。
+2. 何を・なぜ着手したいか（規模に応じて、どのファイルをどう変更する予定か）をまとめ、**human-agent-boardの`agent-to-user`とPlane issueのコメントの両方**に書き込む。Planeコメントに書くのは、ユーザーがPlane上で返信できるようにするため（「1-2」「3-1」で読み取る）。
 
    ```
    python ~/repos/human-agent-board/board.py add --direction agent-to-user \

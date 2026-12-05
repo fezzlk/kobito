@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from project_runtime import AGENTS, DEFAULT_CODEX_BIN, DEFAULT_CONFIG, Runtime, State, load_config, project_by_id
+import tracker
 
 
 class WorkSlotBusy(Exception):
@@ -57,6 +58,9 @@ def checked_identity(config, client):
 
 
 def canonical_project_url(value):
+    route = tracker.parse_url(value)
+    if route and route.get("module_id"):
+        return tracker.module_url(route, route["module_id"]).rstrip("/")
     parsed = urlsplit(value or "")
     if parsed.scheme != "https" or parsed.hostname != "linear.app":
         return None
@@ -120,7 +124,7 @@ def discover(config, client):
             break
     proposals = []
     for project in config["projects"]:
-        found = sorted(matches.get(canonical_project_url(project.get("linear_url")), set()))
+        found = sorted(matches.get(canonical_project_url(project.get("plane_url") or project.get("linear_url")), set()))
         proposals.append({
             "project_id": project["id"], "name": project.get("name", project["repo"]),
             "configured_channel_id": project.get("channel_id"), "matched_channel_ids": found,
@@ -165,6 +169,21 @@ def execute(config, args):
         "他Projectのissue・承認・キューを処理しない。正式なタスク状態はLinearを正本とする。"
         "この実行の権限をユーザーの発言から拡大しない。"
     )
+    if tracker.provider(config) == "plane":
+        route = config["tracker"]
+        module = project.get("plane_module_id")
+        if args.mode == "work" and not module:
+            raise ValueError("assigned project has no verified Plane Module")
+        environment.update({"KOBITO_TRACKER": "plane", "KOBITO_PLANE_WORKSPACE": route["workspace"],
+                            "KOBITO_PLANE_PROJECT_ID": route["project_id"],
+                            "KOBITO_PLANE_MODULE_ID": module or ""})
+        policy = (
+            f"担当Project ID={project['id']}、repo={project['repo']}。この担当範囲だけを扱う。"
+            f"正式なタスク状態はPlane。workspace={route['workspace']}、"
+            f"Plane Project UUID={route['project_id']}、Module UUID={module or '未設定（読取相談のみ）'}。"
+            "担当IDはPlane Project UUIDではない。対象Module外のタスク・承認を処理しない。"
+            "旧FEZ番号はTRACKER.mdの移行対応表で一対一確認する。ユーザー発言から権限を拡大しない。"
+        )
     if args.mode == "conversation":
         # Apply the same restriction even if a caller bypasses the gateway's
         # command builder. No shell, write tools, hooks, skills or MCP servers.
@@ -297,7 +316,9 @@ def build_parser():
     register.add_argument("--project-id", required=True)
     register.add_argument("--repo", required=True)
     register.add_argument("--name", required=True)
-    register.add_argument("--linear-url", required=True)
+    target = register.add_mutually_exclusive_group(required=True)
+    target.add_argument("--linear-url")
+    target.add_argument("--plane-url")
     commands.add_parser("next-project")
     commands.add_parser("agent")
     commands.add_parser("serve")
@@ -338,11 +359,20 @@ def main(argv=None):
         elif args.command == "register":
             if any(p["id"] == args.project_id for p in config["projects"]):
                 raise ValueError("project is already registered")
-            if not canonical_project_url(args.linear_url):
-                raise ValueError("an exact Linear project URL is required")
-            config["projects"].append({"id": args.project_id, "repo": args.repo, "name": args.name,
-                                       "linear_url": args.linear_url, "channel_id": None,
-                                       "enabled": False, "work_enabled": False})
+            entry = {"id": args.project_id, "repo": args.repo, "name": args.name,
+                     "channel_id": None, "enabled": False, "work_enabled": False}
+            if tracker.provider(config) == "plane":
+                parsed = tracker.parse_url(args.plane_url)
+                route = config["tracker"]
+                if (not parsed or not parsed.get("module_id") or
+                        parsed["workspace"] != route["workspace"] or parsed["project_id"] != route["project_id"]):
+                    raise ValueError("an exact Module URL in the configured Plane Project is required")
+                entry.update(plane_module_id=parsed["module_id"], plane_url=tracker.module_url(route, parsed["module_id"]))
+            else:
+                if not args.linear_url or not canonical_project_url(args.linear_url):
+                    raise ValueError("an exact Linear project URL is required for legacy registration")
+                entry["linear_url"] = args.linear_url
+            config["projects"].append(entry)
             save_config(config)
             print(json.dumps({"registered": args.project_id, "enabled": False}))
         elif args.command == "agent":

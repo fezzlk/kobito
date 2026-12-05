@@ -4,10 +4,10 @@
 
 ## 取得・実行
 
-通常の候補探索より前に、既存のLinear MCPを使ってスナップショットを作る。別のScheduler・クラウドサービス・APIキーは追加しない。
+通常の候補探索より前に、設定されたPlane Project・Moduleの範囲でPlane MCPを使ってスナップショットを作る。別のScheduler・クラウドサービス・APIキーは追加しない。
 
 1. 対象ワークスペースのIssueを全ページ取得する。未着手候補だけに絞らず、進行中・完了・キャンセル・アーカイブ済みも含める。
-2. 各IssueのblockedByを関係情報付きで取得する。ラベル、statusType、URL、タイトルも取得する。参照先のIssueも必ず取得し、同一Issueに同一のID体系を使う（表示識別子またはUUIDを混在させない）。parentIdやrelatedToから依存関係を推測しない。
+2. 各Issueのblocked_byを関係情報付きで取得する。ラベル、state.group、URL、タイトルも取得する。参照先のIssueも必ず取得し、同一Issueに同一のID体系を使う（表示識別子またはUUIDを混在させない）。parentIdやrelatedToから依存関係を推測しない。
 3. 下記JSONに正規化する。observed_atは収集を開始したUTC時刻。全ページ・全関係を取得できたときだけcomplete=trueとする。途中失敗、権限不足、取得上限の場合は実行をスキップし、空の一覧や部分データで基準を上書きしない。
 4. JSONをstdinでスクリプトへ渡す。シェル文字列へIssue本文を展開しない。既存の出力ファイル規則に従う一時JSONを使う場合は`--snapshot <path>`を指定できる。
 

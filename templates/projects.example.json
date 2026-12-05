@@ -1,7 +1,9 @@
 {
   "version": 1,
   "workspace_id": "TEXAMPLE",
-  "authorized_user_ids": ["UOWNER"],
+  "authorized_user_ids": [
+    "UOWNER"
+  ],
   "repos_root": "~/repos",
   "python": "~/repos/kobito/.venv-slack/bin/python",
   "board_cli": "~/repos/human-agent-board/board.py",
@@ -12,10 +14,25 @@
       "id": "project-uuid",
       "name": "Example",
       "repo": "example",
-      "linear_url": "https://linear.app/example/project/example-project",
       "channel_id": null,
       "enabled": false,
-      "work_enabled": false
+      "work_enabled": false,
+      "plane_module_id": "00000002-2222-4222-8222-222222222222",
+      "plane_url": "https://app.plane.so/example/projects/11111111-1111-4111-8111-111111111111/modules/00000002-2222-4222-8222-222222222222/",
+      "legacy_linear_url": "https://linear.app/example/project/example-project"
     }
-  ]
+  ],
+  "tracker": {
+    "provider": "plane",
+    "workspace": "example",
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "aliases_file": "~/.config/kobito/plane-issue-map.json",
+    "credential_command": [
+      "/absolute/path/to/service/python",
+      "/absolute/path/to/kobito/scripts/plane_credentials.py",
+      "get",
+      "--account",
+      "example"
+    ]
+  }
 }

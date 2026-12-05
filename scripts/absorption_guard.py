@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 
-TERMINAL = {"completed", "canceled"}
+TERMINAL = {"completed", "canceled", "cancelled"}
 STATES = TERMINAL | {"triage", "backlog", "unstarted", "started"}
 
 

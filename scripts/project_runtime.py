@@ -14,6 +14,7 @@ import time
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
+import tracker
 
 
 DEFAULT_CONFIG = "~/.config/kobito/projects.json"
@@ -96,9 +97,12 @@ def link_label(url):
     """A short Markdown link for a known URL; anything else stays as the raw URL."""
     if not LINKABLE_URL.match(url):
         return url
+    plane = tracker.parse_url(url)
     issue = LINEAR_ISSUE_URL.match(url)
     pull = GITHUB_PR_URL.match(url)
-    if issue:
+    if plane and plane["provider"] == "plane":
+        label = "Plane " + plane.get("identifier", "Module")
+    elif issue:
         label = f"Linear {issue.group(1).upper()}"
     elif LINEAR_PROJECT_URL.match(url):
         label = "Linear"
@@ -192,6 +196,7 @@ def load_config(path=None):
         raise ValueError("agent must be claude or codex")
     if not Path(config.get("codex_bin", DEFAULT_CODEX_BIN)).is_absolute():
         raise ValueError("codex_bin must be an absolute path")
+    tracker.validate_config(config)
     config["config_path"] = str(path.resolve())
     return config
 
@@ -274,6 +279,9 @@ class State:
             if "unscoped" not in columns:
                 # 1 = the Board item has no project; respond without a project scope.
                 db.execute("ALTER TABLE decisions ADD COLUMN unscoped INTEGER NOT NULL DEFAULT 0")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(priorities)")}
+            if "tracker_payload" not in columns:
+                db.execute("ALTER TABLE priorities ADD COLUMN tracker_payload TEXT NOT NULL DEFAULT '{}'")
         os.chmod(self.path, 0o600)
 
     @contextmanager
@@ -438,8 +446,9 @@ def local_conversation(config, project, text, session_id=None):
 
 class Runtime:
     def __init__(self, config, state, slack, board=None, conversation=None, bot_user_id=None,
-                 linear=set_linear_priority):
+                 linear=set_linear_priority, plane=None):
         self.config, self.state, self.slack, self.linear = config, state, slack, linear
+        self.plane = plane or tracker.set_priority
         with state.connect() as db:
             previous = db.execute("SELECT value FROM settings WHERE key='workspace_id'").fetchone()
             if previous and previous["value"] != config["workspace_id"]:
@@ -594,11 +603,16 @@ class Runtime:
         posted = 0
         for issue in issues[:12]:
             if not ISSUE_UUID.fullmatch(str(issue.get("id", ""))) or not ISSUE_KEY.fullmatch(str(issue.get("identifier", ""))):
-                raise ValueError("each issue needs a Linear UUID and identifier")
+                raise ValueError("each issue needs a work item UUID and identifier")
+            target = {"provider": "linear"}
+            if tracker.provider(self.config) == "plane":
+                target = tracker.priority_ref(self.config, issue)
+                issue = {**issue, "id": target["issue_id"], "identifier": target["identifier"],
+                         "url": f"https://app.plane.so/{target['workspace']}/browse/{target['identifier']}/"}
             text = f"**{issue['identifier']}** {str(issue.get('title', ''))[:200]}"
             if issue.get("project"):
                 text += f"\n{str(issue['project'])[:100]}"
-            if str(issue.get("url", "")).startswith("https://linear.app/"):
+            if tracker.parse_url(issue.get("url")):
                 text += "\n" + issue["url"]
             token = secrets.token_hex(16)
             blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": to_mrkdwn(text)}}, {
@@ -610,8 +624,8 @@ class Runtime:
             }]
             response = self.post(project["channel_id"], "優先度未設定: " + text, blocks=blocks)
             with self.state.connect() as db:
-                db.execute("INSERT INTO priorities VALUES(?,?,?,?,?)",
-                           (token, issue["id"], issue["identifier"], project["channel_id"], response["ts"]))
+                db.execute("INSERT INTO priorities(token,issue_id,identifier,channel,message,tracker_payload) VALUES(?,?,?,?,?,?)",
+                           (token, issue["id"], issue["identifier"], project["channel_id"], response["ts"], json.dumps(target)))
             posted += 1
         return posted
 
@@ -666,8 +680,21 @@ class Runtime:
                     result = {"text": label + "を記録しました。担当kobitoが次の定期実行で確認します。"}
                 elif item["kind"] == "priority":
                     saved = self.state.priority(payload["token"])
-                    self.linear(saved["issue_id"], payload["priority"])
-                    result = {"text": f"{saved['identifier']} の優先度を {PRIORITIES[payload['priority']]} にしました。"}
+                    target = json.loads(saved["tracker_payload"] or "{}")
+                    identifier = saved["identifier"]
+                    if tracker.provider(self.config) == "plane":
+                        if target.get("provider") != "plane":
+                            alias = tracker.legacy_ref(self.config, saved["issue_id"])
+                            if alias["linear_id"] != saved["identifier"]:
+                                raise ValueError("legacy priority identity does not match")
+                            target = {**alias, "provider": "plane", **{
+                                k: self.config["tracker"][k] for k in ("workspace", "project_id")}}
+                        identifier = self.plane(self.config, target, payload["priority"])
+                    else:
+                        if target.get("provider") == "plane":
+                            raise ValueError("Plane button cannot be applied to a Linear tracker")
+                        self.linear(saved["issue_id"], payload["priority"])
+                    result = {"text": f"{identifier} の優先度を {PRIORITIES[payload['priority']]} にしました。"}
                 else:
                     thread = self.state.thread(project["id"], item["channel"], item["thread"])
                     result = self.conversation(self.config, project, payload["text"], thread["session"])
@@ -729,12 +756,18 @@ class Runtime:
             return
         channel = project["channel_id"]
         work_id = item.get("work_id")
-        for url in item.get("related_links") or []:
-            match = LINEAR_ISSUE_URL.search(url)
-            if match:
-                work_id = match.group(1).upper()
-                break
-        saved_thread = self.state.issue_thread(project["id"], work_id) if work_id else None
+        work_keys = []
+        if tracker.provider(self.config) == "plane":
+            work_keys = tracker.notification_keys(self.config, project, item)
+        else:
+            for url in item.get("related_links") or []:
+                match = LINEAR_ISSUE_URL.search(url)
+                if match:
+                    work_id = match.group(1).upper()
+                    break
+            work_keys = [work_id] if work_id else []
+        saved_thread = next((self.state.issue_thread(project["id"], key) for key in work_keys
+                             if self.state.issue_thread(project["id"], key)), None)
         thread = item.get("slack_thread_ts") or (saved_thread["thread"] if saved_thread else None)
         if thread and not self.state.thread(project["id"], channel, thread):
             raise ValueError("notification thread is not registered to this project")
@@ -768,7 +801,7 @@ class Runtime:
                             0 if item.get("project_id") else 1))
             db.execute("INSERT OR REPLACE INTO notifications VALUES(?,?,?)",
                        (project["id"], filename, digest))
-            if work_id:
+            for work_id in work_keys:
                 db.execute("INSERT OR REPLACE INTO issues VALUES(?,?,?,?)",
                            (project["id"], work_id, channel, thread))
         # One message per choice so a long-press copy on mobile yields exactly one reply.
