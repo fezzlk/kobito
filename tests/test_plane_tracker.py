@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import tracker
 from migrate_plane import migrate
 from project_runtime import State
-from test_project_slack import setup, with_default, priority_action, decision_item
+from test_project_slack import setup, with_default, priority_action, decision_item, capture_exec
 
 PROJECT = "11111111-1111-4111-8111-111111111111"
 MODULE = "22222222-2222-4222-8222-222222222222"
@@ -67,6 +67,19 @@ def test_native_digest_is_pinned_to_the_configured_plane_project(setup):
     assert not runtime.accept_action(priority_action(runtime))
     runtime.process_one()
     assert updates == [(ITEM, 2)]
+
+
+def test_deployed_gateway_tool_list_adds_only_plane_for_assigned_work(setup, monkeypatch):
+    runtime, _, tmp = setup
+    enable(runtime, tmp)
+    argv = ["claude", "-p", "work", "--allowedTools", "Bash,Read,mcp__linear__*", "--permission-mode", "default"]
+    captured = capture_exec(runtime, tmp, monkeypatch, argv)
+    assert captured["argv"][4] == "Bash,Read,mcp__linear__*,mcp__plane__*"
+    assert captured["argv"][6] == "default"
+    assert captured["env"]["KOBITO_PLANE_MODULE_ID"] == MODULE
+    captured = capture_exec(runtime, tmp, monkeypatch, ["claude", "-p", "read"], mode="conversation")
+    assert "mcp__plane__*" not in captured["argv"]
+    assert "--strict-mcp-config" in captured["argv"]
 
 
 def test_legacy_button_after_cutover_resolves_uuid_instead_of_writing_linear(setup):

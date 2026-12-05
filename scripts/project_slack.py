@@ -177,6 +177,17 @@ def execute(config, args):
         environment.update({"KOBITO_TRACKER": "plane", "KOBITO_PLANE_WORKSPACE": route["workspace"],
                             "KOBITO_PLANE_PROJECT_ID": route["project_id"],
                             "KOBITO_PLANE_MODULE_ID": module or ""})
+        if executor == "claude" and args.mode == "work":
+            # The deployed gateway still supplies the old explicit tool list.
+            # Add only the approved tracker; keep every other permission intact.
+            for index, arg in enumerate(command[:-1]):
+                if arg in ("--allowedTools", "--allowed-tools"):
+                    allowed = command[index + 1].split(",")
+                    if "mcp__plane__*" not in allowed:
+                        command[index + 1] += ",mcp__plane__*"
+                    break
+            else:
+                command += ["--allowedTools", "mcp__plane__*"]
         policy = (
             f"担当Project ID={project['id']}、repo={project['repo']}。この担当範囲だけを扱う。"
             f"正式なタスク状態はPlane。workspace={route['workspace']}、"
