@@ -3,6 +3,7 @@ import argparse
 import ctypes as C
 import http.server
 import json
+import os
 import secrets
 import ssl
 import sys
@@ -54,6 +55,14 @@ class Keychain:
             raise ValueError("credential already exists; do not overwrite it during setup")
         if status:
             raise ValueError("Plane credential could not be saved to Keychain")
+
+
+def env_credential(environ=None):
+    """Return a well-formed PLANE_API_KEY from the environment, else None."""
+    value = (os.environ if environ is None else environ).get("PLANE_API_KEY", "")
+    if 20 <= len(value) <= 4096 and "\n" not in value and "\r" not in value:
+        return value
+    return None
 
 
 def verify_token(route, value):
@@ -131,6 +140,13 @@ def main():
     setup.add_argument("--config", required=True, type=Path)
     a = p.parse_args()
     try:
+        if a.command == "get":
+            injected = env_credential()
+            if injected:
+                # Non-interactive SSH runs cannot read the login Keychain, so
+                # the gateway injects the key for that process only.
+                sys.stdout.write(injected)
+                return 0
         keychain = Keychain()
         if a.command == "get":
             # This command is for a subprocess pipe only, never a user-facing log.
