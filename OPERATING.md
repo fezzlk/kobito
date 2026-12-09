@@ -70,12 +70,22 @@ python ~/repos/human-agent-board/board.py list --direction user-to-agent
 
 先に指定されたAgent経由のGitHub MCPでリポジトリを確認する。次のフラグは実際のMCP確認と検証済みPlane書き込みを宣言するもので、読み取り成功から書き込み可能と推測するためには使わない。
 
+Plane書き込みは、毎回次の手順で確かめる。作業対象のissueには書き込まない。
+
+1. 常設の確認用issue（Plane Project内のkobito Module、名前「[常設] kobito Plane書き込み接続確認」、UUID `abadfcce-185a-4fbf-89a4-699fa6e4e3f4`）へ、Plane MCPの`workitem_comment create`で`<p>kobito接続確認 <UTC時刻>（すぐ削除します）</p>`を追加する。
+2. 返ってきたコメントIDを`workitem_comment delete`で削除する。
+3. 追加と削除の両方が成功したときだけ`--plane-write-verified`を付ける。どちらかが失敗した場合、または確認用issueが見つからない場合はフラグを付けない。削除だけ失敗した場合は残ったコメントIDを報告に含める。
+
+確認用issueには`kobito:ng`が付いているため、候補探索では静かに除外される。閉じたり、ラベルを外したりしない。
+
 候補issueを探索する前に、agent-kitの共通preflightを対象リポジトリ候補ごとに実行する。対象がまだ決まっていない最初の検査ではkobito自身を使う。
 
 ```bash
 python3 ~/repos/agent-kit/scripts/connectivity-preflight.py \
   --json --repo ~/repos/kobito --plane-only --github-mcp-verified --plane-write-verified
 ```
+
+上記は両方の確認が成功した場合のコマンド。GitHub MCPまたはPlane書き込みを確認できなかった場合は、対応するフラグを外して実行する。
 
 `checks`の各能力は独立して扱う。特に`git_fetch`・`git_push`と`github_api`、`plane_read`・`plane_write`を同一視しない。
 
