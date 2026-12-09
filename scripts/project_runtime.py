@@ -622,16 +622,23 @@ class Runtime:
                     for value, label in PRIORITIES.items()
                 ],
             }]
-            response = self.post(project["channel_id"], "優先度未設定: " + text, blocks=blocks)
+            response = self.post(project["channel_id"], "優先度未設定: " + text, blocks=blocks, mention_users=True)
             with self.state.connect() as db:
                 db.execute("INSERT INTO priorities(token,issue_id,identifier,channel,message,tracker_payload) VALUES(?,?,?,?,?,?)",
                            (token, issue["id"], issue["identifier"], project["channel_id"], response["ts"], json.dumps(target)))
             posted += 1
         return posted
 
-    def post(self, channel, text, thread=None, blocks=None):
+    def post(self, channel, text, thread=None, blocks=None, mention_users=False):
+        rendered = to_mrkdwn(text[:12000])
+        if mention_users:
+            # Only configured recipients bypass escaping; message content remains escaped.
+            mentions = " ".join(f"<@{user}>" for user in self.config["authorized_user_ids"])
+            rendered = mentions + "\n" + rendered
+            if blocks:
+                blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": mentions}}] + blocks
         args = {
-            "channel": channel, "text": to_mrkdwn(text[:12000]),
+            "channel": channel, "text": rendered,
             "mrkdwn": True, "parse": "none", "link_names": False,
             "unfurl_links": False, "unfurl_media": False,
         }
@@ -790,7 +797,7 @@ class Runtime:
                     for label, action in (("承認", "kobito_approve"), ("却下", "kobito_reject"))
                 ],
             }]
-        response = self.post(channel, text, thread, blocks)
+        response = self.post(channel, text, thread, blocks, mention_users=True)
         thread = thread or response["ts"]
         with self.state.connect() as db:
             db.execute("INSERT OR IGNORE INTO threads VALUES(?,?,?,NULL)", (project["id"], channel, thread))

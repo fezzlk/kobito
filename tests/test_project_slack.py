@@ -66,6 +66,7 @@ def test_immediate_conversation_stays_in_assigned_channel_and_thread(setup):
     assert calls == [("project-a", "状況を教えて", None)]
     assert runtime.slack.posts[0]["channel"] == "CONE"
     assert runtime.slack.posts[0]["thread_ts"] == "1.000001"
+    assert "<@UOWNER>" not in runtime.slack.posts[0]["text"]
     assert runtime.board.calls == []
     assert runtime.accept(event("続きを教えて", ts="2.000001", type="message", thread_ts="1.000001"))
     runtime.process_one()
@@ -467,6 +468,7 @@ def test_choice_question_posts_one_copyable_letter_reply_per_choice(setup):
     assert [t["text"] for t in templates] == [
         "置き手紙: A（README.md を新規作成する）", "置き手紙: B（上の改善点リストだけで十分）",
         "置き手紙: C（別の文書を指していた）"]
+    assert question["text"].startswith("<@UOWNER>\n")
     assert all(t["thread_ts"] == "100.000001" for t in templates)
     reply = event(templates[0]["text"], ts="100.000009", thread_ts="100.000001")
     reply["event"]["type"] = "message"
@@ -497,7 +499,8 @@ def test_decision_card_sections_use_mrkdwn(setup):
     runtime.notify({**decision_item(), "body": "**計画**\n- 手順"}, "plan.yaml")
     sections = [b["text"] for b in runtime.slack.posts[0]["blocks"] if b["type"] == "section"]
     assert all(s["type"] == "mrkdwn" for s in sections)
-    assert "*計画*\n• 手順" in sections[0]["text"]
+    assert sections[0]["text"] == "<@UOWNER>"
+    assert "*計画*\n• 手順" in sections[1]["text"]
 
 
 @pytest.mark.parametrize("kind,label", [
@@ -509,7 +512,7 @@ def test_decision_card_sections_use_mrkdwn(setup):
 def test_notification_names_its_kind_and_moves_the_issue_key_to_the_heading(setup, kind, label):
     runtime, _, _ = setup
     runtime.notify({**decision_item(), "type": kind, "title": "FEZ-41: 設計メモを作りたい"}, f"{kind}.yaml")
-    assert runtime.slack.posts[0]["text"].split("\n")[:2] == [f"{label} FEZ-41", "*設計メモを作りたい*"]
+    assert runtime.slack.posts[0]["text"].split("\n")[:3] == ["<@UOWNER>", f"{label} FEZ-41", "*設計メモを作りたい*"]
     assert "担当kobito" not in runtime.slack.posts[0]["text"]
 
 
@@ -522,14 +525,14 @@ def test_status_update_replaces_the_state_tag_with_a_label(setup, state, label):
     runtime, _, _ = setup
     runtime.notify({**decision_item(), "type": "status_update", "title": "FEZ-1: 作業",
                     "body": f"[{state}] 終わりました"}, f"{state}.yaml")
-    assert runtime.slack.posts[0]["text"].split("\n")[:4] == [f"{label} FEZ-1", "*作業*", "", "終わりました"]
+    assert runtime.slack.posts[0]["text"].split("\n")[:5] == ["<@UOWNER>", f"{label} FEZ-1", "*作業*", "", "終わりました"]
 
 
 def test_status_update_drops_an_internal_work_id_from_the_title(setup):
     runtime, _, _ = setup
     runtime.notify({**decision_item(), "type": "status_update", "title": "connectivity-preflight: RJH: 接続復旧",
                     "body": "[completed] 戻りました"}, "status.yaml")
-    assert runtime.slack.posts[0]["text"].split("\n")[:2] == ["✅ *完了*", "*RJH: 接続復旧*"]
+    assert runtime.slack.posts[0]["text"].split("\n")[:3] == ["<@UOWNER>", "✅ *完了*", "*RJH: 接続復旧*"]
 
 
 def test_issue_key_repeated_in_the_title_is_shown_once():
@@ -543,7 +546,7 @@ def test_issue_key_repeated_in_the_title_is_shown_once():
 def test_other_types_keep_a_non_issue_prefix_in_the_title(setup):
     runtime, _, _ = setup
     runtime.notify({**decision_item(), "type": "fyi", "title": "RJH: 接続の確認"}, "fyi.yaml")
-    assert runtime.slack.posts[0]["text"].split("\n")[1] == "*RJH: 接続の確認*"
+    assert runtime.slack.posts[0]["text"].split("\n")[2] == "*RJH: 接続の確認*"
 
 
 def test_links_become_one_labelled_line_and_unknown_urls_stay_raw():
@@ -569,8 +572,24 @@ def test_mentions_stay_disabled_in_title_and_body(setup):
     post = runtime.slack.posts[0]
     sections = "".join(b["text"]["text"] for b in post["blocks"] if b["type"] == "section")
     for text in (post["text"], sections):
+        assert "<@UOWNER>" in text
         assert "<!channel>" not in text and "<@UOTHER>" not in text
         assert "&lt;!channel&gt;" in text and "&lt;@UOTHER&gt;" in text
+
+
+def test_thread_notifications_mention_configured_users_and_still_deduplicate(setup):
+    runtime, _, _ = setup
+    runtime.config["authorized_user_ids"].append("WSECOND")
+    runtime.notify(decision_item(), "plan.yaml")
+    completed = {**decision_item(), "type": "status_update", "body": "[completed] 完了"}
+    runtime.notify(completed, "done.yaml")
+    runtime.notify(completed, "done.yaml")
+    assert len(runtime.slack.posts) == 2
+    root, reply = runtime.slack.posts
+    assert root["text"].startswith("<@UOWNER> <@WSECOND>\n")
+    assert root["blocks"][0]["text"]["text"] == "<@UOWNER> <@WSECOND>"
+    assert reply["text"].startswith("<@UOWNER> <@WSECOND>\n")
+    assert reply["thread_ts"] == "100.000001"
 
 
 def test_thread_reply_addressed_to_another_app_is_ignored(setup):
@@ -595,6 +614,7 @@ def test_projectless_notification_goes_to_default_project_channel(setup):
         runtime.notify(item, "health.yaml")
     with_default(runtime).notify(item, "health.yaml")
     assert runtime.slack.posts[0]["channel"] == "CONE"
+    assert runtime.slack.posts[0]["text"].startswith("<@UOWNER>\n")
 
 
 def test_projectless_decision_is_answered_without_project_scope(setup):
@@ -655,6 +675,8 @@ def test_priority_digest_posts_buttons_and_updates_linear_on_click(setup):
     assert with_default(runtime).post_priority_digest([ISSUE]) == 1
     post = runtime.slack.posts[0]
     assert post["channel"] == "CONE"
+    assert post["text"].startswith("<@UOWNER>\n")
+    assert post["blocks"][0]["text"]["text"] == "<@UOWNER>"
     buttons = post["blocks"][-1]["elements"]
     assert [b["text"]["text"] for b in buttons] == ["Urgent", "High", "Medium", "Low"]
     assert ISSUE["id"] not in json.dumps(post)
